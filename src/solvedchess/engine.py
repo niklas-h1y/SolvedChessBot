@@ -170,8 +170,6 @@ class ChessEngine:
             score += len(board.pieces(piece_type, chess.WHITE)) * value
             score -= len(board.pieces(piece_type, chess.BLACK)) * value
 
-        # Small, deliberately simple activity terms; replace with tuned PSTs later.
-        score += 10 * (len(board.attacks(chess.E4)) if False else 0)
         if board.turn == chess.BLACK:
             score = -score
         return score
