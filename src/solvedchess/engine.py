@@ -88,8 +88,10 @@ class ChessEngine:
         moves = self._ordered_moves(board, tt_move.best_move if tt_move else None)
         for move in moves:
             board.push(move)
-            score = -self._negamax(board, depth - 1, -beta, -alpha, 1)
-            board.pop()
+            try:
+                score = -self._negamax(board, depth - 1, -beta, -alpha, 1)
+            finally:
+                board.pop()
             if score > best_score:
                 best_score, best_move = score, move
             alpha = max(alpha, score)
@@ -107,7 +109,7 @@ class ChessEngine:
             return self._quiescence(board, alpha, beta, ply)
 
         key = self._key(board)
-        original_alpha = alpha
+        original_alpha, original_beta = alpha, beta
         entry = self.tt.get(key)
         tt_move = entry.best_move if entry else None
         if entry and entry.depth >= depth:
@@ -123,15 +125,17 @@ class ChessEngine:
         best_score, best_move = -INFINITY, None
         for move in self._ordered_moves(board, tt_move):
             board.push(move)
-            score = -self._negamax(board, depth - 1, -beta, -alpha, ply + 1)
-            board.pop()
+            try:
+                score = -self._negamax(board, depth - 1, -beta, -alpha, ply + 1)
+            finally:
+                board.pop()
             if score > best_score:
                 best_score, best_move = score, move
             alpha = max(alpha, score)
             if alpha >= beta:
                 break
 
-        bound = "upper" if best_score <= original_alpha else "lower" if best_score >= beta else "exact"
+        bound = "upper" if best_score <= original_alpha else "lower" if best_score >= original_beta else "exact"
         self.tt[key] = TTEntry(depth, best_score, bound, best_move)
         return best_score
 
@@ -156,8 +160,10 @@ class ChessEngine:
             moves.extend(m for m in board.legal_moves if m.promotion)
         for move in sorted(set(moves), key=lambda m: self._move_order_score(board, m), reverse=True):
             board.push(move)
-            score = -self._quiescence(board, -beta, -alpha, ply + 1)
-            board.pop()
+            try:
+                score = -self._quiescence(board, -beta, -alpha, ply + 1)
+            finally:
+                board.pop()
             if score >= beta:
                 return beta
             alpha = max(alpha, score)
