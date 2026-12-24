@@ -30,3 +30,35 @@ def test_finds_mate_in_one():
     assert result.move is not None
     board.push(result.move)
     assert board.is_checkmate()
+
+
+def test_search_timeout_does_not_mutate_input_board(monkeypatch):
+    board = chess.Board()
+    before = board.fen()
+    engine = ChessEngine()
+
+    def timeout_immediately():
+        from solvedchess.engine import SearchTimeout
+        raise SearchTimeout
+
+    monkeypatch.setattr(engine, "_check_time", timeout_immediately)
+    result = engine.choose_move(board, max_depth=3)
+    assert result.depth == 0
+    assert result.move in board.legal_moves
+    assert board.fen() == before
+
+
+def test_start_position_perft_depth_three():
+    board = chess.Board()
+
+    def perft(position, depth):
+        if depth == 0:
+            return 1
+        nodes = 0
+        for move in list(position.legal_moves):
+            position.push(move)
+            nodes += perft(position, depth - 1)
+            position.pop()
+        return nodes
+
+    assert perft(board, 3) == 8902
