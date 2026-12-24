@@ -15,7 +15,7 @@ The first version is a transparent Python engine featuring:
 - Capture and promotion ordering.
 - Quiescence search to reduce the horizon effect.
 - A simple material evaluation baseline.
-- A command-line interface and initial tests.
+- A command-line interface and initial tests.\n- A static browser interface in `index.html` with legal move highlighting, move history, undo, board flipping, status detection, and FEN display.
 
 The search algorithm and evaluation are our code; python-chess currently acts as the trusted rules and move-generation layer. Replacing or independently verifying that layer is a later engineering/research milestone.
 
@@ -53,7 +53,7 @@ solvedchess --fen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" --d
 3. **Evaluation:** piece-square tables, mobility, king safety, pawn structure, and eventually a trained evaluator.
 4. **Endgames:** integrate known tablebases for testing, then investigate building and verifying our own smaller tablebases.
 5. **Proof-oriented research:** retrograde analysis, position-space reductions, and verifiable proofs for restricted position classes.
-6. **Web interface:** a browser-based board and analysis UI can be added separately; GitHub Pages is for that static frontend, not for running the Python engine itself.
+6. **Web interface:** `index.html` is the first static browser UI. It uses `chess.js` for browser-side legal move validation. GitHub Pages can host this frontend, but it does not run the Python search engine; connecting the AI will require a browser-compatible engine build (for example WebAssembly) or a separate backend service.
 
 ## Important distinction
 
