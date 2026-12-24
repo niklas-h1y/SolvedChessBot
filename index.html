@@ -138,6 +138,12 @@
     }
     const pieceValues = { p:100, n:320, b:335, r:500, q:900, k:20000 };
     const MATE_SCORE = 100000;
+    const SEARCH_TIME_MS = 900;
+    const MAX_DEPTH = 6;
+    const QUIESCENCE_LIMIT = 8;
+    let searchDeadline = 0;
+    let transpositionTable = new Map();
+    let searchNodes = 0;
 
     function evaluatePosition() {
       let score = 0;
@@ -146,31 +152,95 @@
           const piece = game.get(file + rank);
           if (!piece) continue;
           const sign = piece.color === "w" ? 1 : -1;
-          const centerDistance = Math.abs(4.5 - (files.indexOf(file) + 1)) + Math.abs(4.5 - rank);
+          const fileIndex = files.indexOf(file) + 1;
+          const centerDistance = Math.abs(4.5 - fileIndex) + Math.abs(4.5 - rank);
           let positional = 0;
           if (piece.type === "n" || piece.type === "b") positional += Math.round((4 - centerDistance) * 5);
           if (piece.type === "p") positional += (piece.color === "w" ? rank - 2 : 7 - rank) * 5;
+          if (piece.type === "k" && game.isCheck()) positional -= 18;
           score += sign * (pieceValues[piece.type] + positional);
         }
       }
       return game.turn() === "w" ? score : -score;
     }
 
-    function orderedMoves() {
-      return game.moves({ verbose: true }).sort((a, b) => {
-        const value = move => (move.captured ? 10 * pieceValues[move.captured] - pieceValues[move.piece] : 0)
-          + (move.promotion ? pieceValues[move.promotion] : 0);
-        return value(b) - value(a);
+    function positionKey() {
+      return game.fen().split(" ").slice(0, 4).join(" ");
+    }
+
+    function orderedMoves(preferredMove = null, capturesOnly = false) {
+      const moves = game.moves({ verbose: true }).filter(move => !capturesOnly || move.captured || move.promotion);
+      const key = move => move.from + move.to + (move.promotion || "");
+      return moves.sort((a, b) => {
+        const score = move => {
+          let value = 0;
+          if (preferredMove && key(move) === preferredMove) value += 1000000;
+          if (move.captured) value += 10000 + 10 * pieceValues[move.captured] - pieceValues[move.piece];
+          if (move.promotion) value += 8000 + pieceValues[move.promotion];
+          return value;
+        };
+        return score(b) - score(a);
       });
     }
 
-    function negamax(depth, alpha, beta, ply) {
+    function checkSearchTime() {
+      searchNodes++;
+      if ((searchNodes & 1023) === 0 && performance.now() >= searchDeadline) throw new Error("SEARCH_TIMEOUT");
+    }
+
+    function quiescence(alpha, beta, ply, qply = 0) {
+      checkSearchTime();
       if (game.isCheckmate()) return -MATE_SCORE + ply;
       if (game.isDraw()) return 0;
-      if (depth === 0) return evaluatePosition();
+      const inCheck = game.isCheck();
+      if (qply >= QUIESCENCE_LIMIT) return evaluatePosition();
+
+      let standPat = -Infinity;
+      if (!inCheck) {
+        standPat = evaluatePosition();
+        if (standPat >= beta) return beta;
+        if (standPat > alpha) alpha = standPat;
+      }
+
+      const moves = orderedMoves(null, !inCheck);
+      if (inCheck && moves.length === 0) return -MATE_SCORE + ply;
+      for (const move of moves) {
+        game.move({ from: move.from, to: move.to, promotion: move.promotion || "q" });
+        let score;
+        try {
+          score = -quiescence(-beta, -alpha, ply + 1, qply + 1);
+        } finally {
+          game.undo();
+        }
+        if (score >= beta) return beta;
+        if (score > alpha) alpha = score;
+      }
+      return alpha;
+    }
+
+    function negamax(depth, alpha, beta, ply) {
+      checkSearchTime();
+      if (game.isCheckmate()) return -MATE_SCORE + ply;
+      if (game.isDraw()) return 0;
+      if (depth <= 0) return quiescence(alpha, beta, ply);
+
+      const originalAlpha = alpha;
+      const key = positionKey();
+      const cached = transpositionTable.get(key);
+      let preferredMove = null;
+      if (cached) {
+        preferredMove = cached.bestMove;
+        if (cached.depth >= depth) {
+          if (cached.bound === "exact") return cached.score;
+          if (cached.bound === "lower") alpha = Math.max(alpha, cached.score);
+          else if (cached.bound === "upper") beta = Math.min(beta, cached.score);
+          if (alpha >= beta) return cached.score;
+        }
+      }
 
       let best = -Infinity;
-      const moves = orderedMoves();
+      let bestMove = null;
+      const moves = orderedMoves(preferredMove);
       for (const move of moves) {
         game.move({ from: move.from, to: move.to, promotion: move.promotion || "q" });
         let score;
@@ -179,33 +249,54 @@
         } finally {
           game.undo();
         }
-        if (score > best) best = score;
+        if (score > best) { best = score; bestMove = move.from + move.to + (move.promotion || ""); }
         if (score > alpha) alpha = score;
         if (alpha >= beta) break;
       }
+
+      const bound = best <= originalAlpha ? "upper" : best >= beta ? "lower" : "exact";
+      transpositionTable.set(key, { depth, score: best, bound, bestMove });
+      if (transpositionTable.size > 120000) transpositionTable.clear();
       return best;
     }
 
     function chooseBotMove() {
-      const moves = orderedMoves();
-      let bestScore = -Infinity;
-      let bestMoves = [];
-      for (const move of moves) {
-        game.move({ from: move.from, to: move.to, promotion: move.promotion || "q" });
-        let score;
+      const rootMoves = orderedMoves();
+      if (!rootMoves.length) return null;
+      searchDeadline = performance.now() + SEARCH_TIME_MS;
+      transpositionTable = new Map();
+      searchNodes = 0;
+      let bestCompletedMove = rootMoves[0];
+      let preferredMove = null;
+
+      for (let depth = 1; depth <= MAX_DEPTH; depth++) {
+        let iterationBest = null;
+        let iterationScore = -Infinity;
+        let alpha = -Infinity;
         try {
-          score = -negamax(2, -Infinity, Infinity, 1);
-        } finally {
-          game.undo();
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          bestMoves = [move];
-        } else if (score === bestScore) {
-          bestMoves.push(move);
+          const candidates = orderedMoves(preferredMove);
+          for (const move of candidates) {
+            checkSearchTime();
+            game.move({ from: move.from, to: move.to, promotion: move.promotion || "q" });
+            let score;
+            try {
+              score = -negamax(depth - 1, -Infinity, -alpha, 1);
+            } finally {
+              game.undo();
+            }
+            if (score > iterationScore) { iterationScore = score; iterationBest = move; }
+            if (score > alpha) alpha = score;
+          }
+          if (iterationBest) {
+            bestCompletedMove = iterationBest;
+            preferredMove = iterationBest.from + iterationBest.to + (iterationBest.promotion || "");
+          }
+        } catch (error) {
+          if (error.message !== "SEARCH_TIMEOUT") throw error;
+          break;
         }
       }
-      return bestMoves[Math.floor(Math.random() * bestMoves.length)] || null;
+      return bestCompletedMove;
     }
 
     function scheduleBotMove() {
