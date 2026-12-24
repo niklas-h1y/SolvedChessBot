@@ -95,7 +95,10 @@
         el.setAttribute("role","gridcell"); el.setAttribute("aria-label",square + (piece ? " " + piece.color + " " + piece.type : ""));
         if (selected === square) el.classList.add("selected");
         if (lastMove && (lastMove.from === square || lastMove.to === square)) el.classList.add("last");
-        if (legalTargets.includes(square)) el.classList.add("target",piece ? "capture" : "");
+        if (legalTargets.includes(square)) {
+          el.classList.add("target");
+          if (piece) el.classList.add("capture");
+        }
         if ((flipped ? rank === 1 : rank === 8)) { const c=document.createElement("span");c.className="coords";c.textContent=file;el.append(c); }
         if ((flipped ? file === "h" : file === "a")) { const c=document.createElement("span");c.className="coords";c.style.left="auto";c.style.right="4px";c.textContent=rank;el.append(c); }
         if (piece) { const p=document.createElement("span");p.className="piece "+(piece.color==="w"?"white":"black");p.textContent=glyphs[piece.color+piece.type];el.append(p); }
