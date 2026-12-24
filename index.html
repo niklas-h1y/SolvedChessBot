@@ -67,7 +67,7 @@
       </section>
       <section class="card">
         <h2>Position · FEN</h2><textarea id="fen" class="fen" readonly spellcheck="false"></textarea>
-        <p class="note">This page currently provides legal move validation and board interaction. The Python search engine is not yet connected to this browser interface.</p>
+        <p class="note">You play White. The built-in browser engine plays Black using a depth-limited search. It is an experimental opponent, not a solved-chess oracle.</p>
       </section>
     </aside>
   </main>
@@ -82,7 +82,7 @@
     const fenEl = document.querySelector("#fen");
     const turnEl = document.querySelector("#turn-label");
     const glyphs = { wk:"♔",wq:"♕",wr:"♖",wb:"♗",wn:"♘",wp:"♙",bk:"♚",bq:"♛",br:"♜",bb:"♝",bn:"♞",bp:"♟" };
-    let selected = null, legalTargets = [], flipped = false, lastMove = null;
+    let selected = null, legalTargets = [], flipped = false, lastMove = null, botThinking = false, thinkingTimer = null;
     const files = "abcdefgh";
     function render() {
       boardEl.innerHTML = "";
@@ -110,10 +110,10 @@
         game.isThreefoldRepetition() ? "Draw by repetition" :
         game.isInsufficientMaterial() ? "Draw · insufficient material" :
         game.isDraw() ? "Draw" : (game.turn()==="w"?"White":"Black")+" to move";
-      statusEl.textContent=status;
-      detailEl.textContent=game.isCheck()&&!over?"Check. ":"";
+      statusEl.textContent=botThinking ? "Black is thinking…" : status;
+      detailEl.textContent=botThinking ? "Searching for a reply…" : (game.isCheck()&&!over?"Check. ":"");
       if (!over && !game.isCheck()) detailEl.textContent=selected?"Legal destinations are highlighted.":"Select a piece to see its legal moves.";
-      turnEl.textContent=game.turn()==="w"?"White to move":"Black to move";
+      turnEl.textContent=botThinking ? "Black is thinking…" : (game.turn()==="w"?"White to move":"Black to move");
       fenEl.value=game.fen();
       const san=game.history();
       movesEl.innerHTML = san.length ? "" : '<div class="empty">No moves yet.</div>';
@@ -121,13 +121,13 @@
       movesEl.scrollTop=movesEl.scrollHeight;
     }
     function onSquare(square) {
-      if (game.isGameOver()) return;
+      if (game.isGameOver() || botThinking || game.turn() !== "w") return;
       const piece=game.get(square);
       if (selected && legalTargets.includes(square)) {
         const from=selected, to=square;
         try {
           const move=game.move({from,to,promotion:"q"});
-          lastMove={from:move.from,to:move.to}; selected=null;legalTargets=[];render();return;
+          lastMove={from:move.from,to:move.to}; selected=null;legalTargets=[];render();scheduleBotMove();return;
         } catch(e) {}
       }
       if(piece && piece.color===game.turn()) {
@@ -136,8 +136,105 @@
       } else {selected=null;legalTargets=[];}
       render();
     }
-    document.querySelector("#new-game").addEventListener("click",()=>{game.reset();selected=null;legalTargets=[];lastMove=null;render();});
-    document.querySelector("#undo").addEventListener("click",()=>{const m=game.undo();if(m)lastMove=null;selected=null;legalTargets=[];render();});
+    const pieceValues = { p:100, n:320, b:335, r:500, q:900, k:20000 };
+    const MATE_SCORE = 100000;
+
+    function evaluatePosition() {
+      let score = 0;
+      for (let rank = 1; rank <= 8; rank++) {
+        for (const file of files) {
+          const piece = game.get(file + rank);
+          if (!piece) continue;
+          const sign = piece.color === "w" ? 1 : -1;
+          const centerDistance = Math.abs(4.5 - (files.indexOf(file) + 1)) + Math.abs(4.5 - rank);
+          let positional = 0;
+          if (piece.type === "n" || piece.type === "b") positional += Math.round((4 - centerDistance) * 5);
+          if (piece.type === "p") positional += (piece.color === "w" ? rank - 2 : 7 - rank) * 5;
+          score += sign * (pieceValues[piece.type] + positional);
+        }
+      }
+      return game.turn() === "w" ? score : -score;
+    }
+
+    function orderedMoves() {
+      return game.moves({ verbose: true }).sort((a, b) => {
+        const value = move => (move.captured ? 10 * pieceValues[move.captured] - pieceValues[move.piece] : 0)
+          + (move.promotion ? pieceValues[move.promotion] : 0);
+        return value(b) - value(a);
+      });
+    }
+
+    function negamax(depth, alpha, beta, ply) {
+      if (game.isCheckmate()) return -MATE_SCORE + ply;
+      if (game.isDraw()) return 0;
+      if (depth === 0) return evaluatePosition();
+
+      let best = -Infinity;
+      const moves = orderedMoves();
+      for (const move of moves) {
+        game.move({ from: move.from, to: move.to, promotion: move.promotion || "q" });
+        let score;
+        try {
+          score = -negamax(depth - 1, -beta, -alpha, ply + 1);
+        } finally {
+          game.undo();
+        }
+        if (score > best) best = score;
+        if (score > alpha) alpha = score;
+        if (alpha >= beta) break;
+      }
+      return best;
+    }
+
+    function chooseBotMove() {
+      const moves = orderedMoves();
+      let bestScore = -Infinity;
+      let bestMoves = [];
+      for (const move of moves) {
+        game.move({ from: move.from, to: move.to, promotion: move.promotion || "q" });
+        let score;
+        try {
+          score = -negamax(2, -Infinity, Infinity, 1);
+        } finally {
+          game.undo();
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestMoves = [move];
+        } else if (score === bestScore) {
+          bestMoves.push(move);
+        }
+      }
+      return bestMoves[Math.floor(Math.random() * bestMoves.length)] || null;
+    }
+
+    function scheduleBotMove() {
+      if (game.isGameOver()) return;
+      botThinking = true;
+      render();
+      thinkingTimer = setTimeout(() => {
+        const move = chooseBotMove();
+        if (move && game.turn() === "b" && !game.isGameOver()) {
+          const played = game.move({ from: move.from, to: move.to, promotion: move.promotion || "q" });
+          lastMove = { from: played.from, to: played.to };
+        }
+        botThinking = false;
+        selected = null;
+        legalTargets = [];
+        render();
+      }, 50);
+    }
+
+    document.querySelector("#new-game").addEventListener("click",()=>{
+      clearTimeout(thinkingTimer); botThinking=false; game.reset();
+      selected=null;legalTargets=[];lastMove=null;render();
+    });
+    document.querySelector("#undo").addEventListener("click",()=>{
+      clearTimeout(thinkingTimer); botThinking=false;
+      if (game.turn() === "w" && game.history().length >= 2) { game.undo(); game.undo(); }
+      else if (game.history().length) game.undo();
+      selected=null;legalTargets=[];lastMove=null;render();
+    });
     document.querySelector("#flip").addEventListener("click",()=>{flipped=!flipped;render();});
     document.querySelector("#copy-fen").addEventListener("click",async()=>{try{await navigator.clipboard.writeText(game.fen());detailEl.textContent="FEN copied to clipboard.";}catch(e){detailEl.textContent="Clipboard unavailable; select the FEN text to copy it.";}});
     render();
